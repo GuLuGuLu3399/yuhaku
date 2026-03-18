@@ -13,8 +13,12 @@
     "windows": [
       {
         "title": "yuhaku",
-        "width": 800,
-        "height": 600
+        "decorations": false,
+        "transparent": true,
+        "width": 1200,
+        "height": 800,
+        "minWidth": 360,
+        "minHeight": 500
       }
     ],
     "security": {

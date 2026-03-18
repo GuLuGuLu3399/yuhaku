@@ -1,0 +1,24 @@
+@import "tailwindcss";
+
+@theme {
+    --font-display: "Noto Serif SC", "Songti SC", "STSong", serif;
+}
+
+html,
+body,
+#app {
+    width: 100%;
+    height: 100%;
+}
+
+body {
+    margin: 0;
+    background: #0a0a0a;
+    color: #d4d4d4;
+    font-family: var(--font-display);
+    overflow: hidden;
+}
+
+button {
+    font: inherit;
+}

@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# ContentUriHelper 通过 JNI 被 Rust 侧静态调用，禁止 R8 混淆/移除
+-keep class com.gulugulu.yuhaku.ContentUriHelper {
+    public static java.lang.String copyContentUri(android.content.Context, java.lang.String, java.lang.String);
+}
+-keepclassmembers class com.gulugulu.yuhaku.ContentUriHelper {
+    @JvmStatic <methods>;
+}

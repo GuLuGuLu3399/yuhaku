@@ -1,46 +1,35 @@
 mod comic;
 
-use crate::comic::archive::normalize_archive_path;
+use crate::comic::archive::resolve_archive_source_identity;
 use crate::comic::commands::{
-    build_archive_index, clear_archive_cache, probe_archive_page, read_archive_page_binary,
+    build_archive_index, clear_archive_cache, import_archive_from_uri, probe_archive_page,
+    read_archive_page_binary_for_identity,
 };
+use crate::comic::pdf::PdfDocumentCacheState;
+use crate::comic::types::{ArchiveIndexCacheState, PdfCacheState, ZipHandleCacheState};
+use crate::comic::utils::is_pdf_source;
+use dashmap::DashMap;
+use lru::LruCache;
 use std::collections::HashMap;
-use std::fs;
-use std::time::UNIX_EPOCH;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
 use tauri::http::{Request, Response, StatusCode};
 use tauri::Manager;
 
-#[tauri::command]
-fn allocate_import_path(app: tauri::AppHandle, file_name: String) -> Result<String, String> {
-    let app_cache = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| format!("获取应用缓存目录失败: {}", e))?;
+#[cfg(target_os = "android")]
+const ARCHIVE_INDEX_CACHE_CAPACITY: usize = 20;
+#[cfg(not(target_os = "android"))]
+const ARCHIVE_INDEX_CACHE_CAPACITY: usize = 50;
 
-    let import_dir = app_cache.join("imports");
-    fs::create_dir_all(&import_dir).map_err(|e| format!("创建导入目录失败: {}", e))?;
+#[cfg(target_os = "android")]
+const PDF_CACHE_CAPACITY: usize = 3;
+#[cfg(not(target_os = "android"))]
+const PDF_CACHE_CAPACITY: usize = 20;
 
-    Ok(import_dir.join(file_name).to_string_lossy().to_string())
-}
-
-fn build_etag(archive_path: &str, page_index: usize) -> Result<String, String> {
-    let normalized_path = normalize_archive_path(archive_path)?;
-    let metadata =
-        fs::metadata(&normalized_path).map_err(|e| format!("无法读取文件信息: {}", e))?;
-    let modified_secs = metadata
-        .modified()
-        .ok()
-        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
-        .map(|dur| dur.as_secs())
-        .unwrap_or(0);
-
-    Ok(format!(
-        "\"yuhaku-{}-{}-{}\"",
-        normalized_path.to_string_lossy(),
-        modified_secs,
-        page_index
-    ))
-}
+#[cfg(target_os = "android")]
+const MAX_PROTOCOL_BODY_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(not(target_os = "android"))]
+const MAX_PROTOCOL_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 fn text_response(status: StatusCode, message: &str) -> Response<Vec<u8>> {
     Response::builder()
@@ -51,7 +40,70 @@ fn text_response(status: StatusCode, message: &str) -> Response<Vec<u8>> {
         .expect("构建文本响应失败")
 }
 
-fn handle_yuhaku_protocol(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+fn classify_protocol_error_status(err: &str) -> StatusCode {
+    let lower = err.to_ascii_lowercase();
+
+    if err.contains("缺少")
+        || err.contains("无效")
+        || err.contains("仅支持")
+        || err.contains("当前不支持")
+        || err.contains("归档路径解析失败")
+        || err.contains("file URI 无法转换为本地路径")
+    {
+        return StatusCode::BAD_REQUEST;
+    }
+
+    if err.contains("页码越界")
+        || err.contains("未找到")
+        || err.contains("找不到")
+        || lower.contains("not found")
+        || lower.contains("no such file")
+    {
+        return StatusCode::NOT_FOUND;
+    }
+
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+fn protocol_error_response(err: &str) -> Response<Vec<u8>> {
+    text_response(classify_protocol_error_status(err), err)
+}
+
+fn oversized_payload_response(actual_len: usize) -> Response<Vec<u8>> {
+    let message = format!(
+        "响应体过大: {} bytes，超过上限 {} bytes",
+        actual_len, MAX_PROTOCOL_BODY_BYTES
+    );
+    text_response(StatusCode::PAYLOAD_TOO_LARGE, &message)
+}
+
+fn page_image_response(mime_type: &str, etag: &str, bytes: &[u8]) -> Response<Vec<u8>> {
+    if bytes.len() > MAX_PROTOCOL_BODY_BYTES {
+        log::warn!(
+            "[protocol] blocked oversized response: mime={} bytes={} limit={}",
+            mime_type,
+            bytes.len(),
+            MAX_PROTOCOL_BODY_BYTES
+        );
+        return oversized_payload_response(bytes.len());
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", mime_type)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "public, max-age=86400")
+        .header("ETag", etag)
+        .body(bytes.to_vec())
+        .expect("构建图片响应失败")
+}
+
+fn handle_yuhaku_protocol(
+    app_handle: tauri::AppHandle,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    log::debug!("[protocol] {} {}", request.method(), request.uri());
+
     if request.uri().path() != "/read" {
         return text_response(StatusCode::NOT_FOUND, "未知协议路径");
     }
@@ -74,10 +126,14 @@ fn handle_yuhaku_protocol(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         None => return text_response(StatusCode::BAD_REQUEST, "page 参数无效"),
     };
 
-    let etag = match build_etag(archive_path, page_index) {
+    let archive_cache_state = app_handle.state::<ArchiveIndexCacheState>();
+    let zip_cache = app_handle.state::<ZipHandleCacheState>();
+    let doc_cache = app_handle.state::<PdfDocumentCacheState>();
+    let source = match resolve_archive_source_identity(archive_path) {
         Ok(value) => value,
-        Err(err) => return text_response(StatusCode::BAD_REQUEST, &err),
+        Err(err) => return protocol_error_response(&err),
     };
+    let etag = source.etag_for_page(page_index);
 
     let client_etag = request
         .headers()
@@ -95,16 +151,61 @@ fn handle_yuhaku_protocol(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         }
     }
 
-    match read_archive_page_binary(archive_path, page_index) {
-        Ok(page) => Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", page.mime_type)
-            .header("Access-Control-Allow-Origin", "*")
-            .header("Cache-Control", "public, max-age=86400")
-            .header("ETag", etag)
-            .body(page.bytes)
-            .expect("构建图片响应失败"),
-        Err(err) => text_response(StatusCode::BAD_REQUEST, &err),
+    // PDF 走后端 LRU，避免重复光栅化
+    if is_pdf_source(&source.canonical_path) {
+        let pdf_cache_state = app_handle.state::<PdfCacheState>();
+        let cache_key = source.pdf_page_cache_key(page_index);
+
+        let cached: Option<Arc<[u8]>> = {
+            let cache = match pdf_cache_state.0.lock() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    return text_response(StatusCode::INTERNAL_SERVER_ERROR, "PDF 缓存锁已损坏")
+                }
+            };
+            cache.peek(&cache_key).cloned()
+        };
+        if let Some(ref cached) = cached {
+            return page_image_response("image/jpeg", &etag, cached);
+        }
+
+        return match read_archive_page_binary_for_identity(
+            &source,
+            page_index,
+            archive_cache_state.inner(),
+            zip_cache.inner(),
+            doc_cache.inner(),
+        ) {
+            Ok(page) => {
+                let arc_bytes: Arc<[u8]> = page.bytes.into();
+                {
+                    let mut cache = match pdf_cache_state.0.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            return text_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "PDF 缓存锁已损坏",
+                            )
+                        }
+                    };
+                    cache.put(cache_key.clone(), arc_bytes.clone());
+                }
+
+                page_image_response("image/jpeg", &etag, &arc_bytes)
+            }
+            Err(err) => protocol_error_response(&err),
+        };
+    }
+
+    match read_archive_page_binary_for_identity(
+        &source,
+        page_index,
+        archive_cache_state.inner(),
+        zip_cache.inner(),
+        doc_cache.inner(),
+    ) {
+        Ok(page) => page_image_response(&page.mime_type, &etag, &page.bytes),
+        Err(err) => protocol_error_response(&err),
     }
 }
 
@@ -112,14 +213,24 @@ fn handle_yuhaku_protocol(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .register_uri_scheme_protocol("yuhaku", |_ctx, request| handle_yuhaku_protocol(request))
+        .manage(ArchiveIndexCacheState(Mutex::new(LruCache::new(
+            NonZeroUsize::new(ARCHIVE_INDEX_CACHE_CAPACITY).expect("缓存容量必须大于 0"),
+        ))))
+        .manage(PdfCacheState(Mutex::new(LruCache::new(
+            NonZeroUsize::new(PDF_CACHE_CAPACITY).expect("缓存容量必须大于 0"),
+        ))))
+        .manage(PdfDocumentCacheState(DashMap::new()))
+        .manage(ZipHandleCacheState(DashMap::new()))
+        .register_uri_scheme_protocol("yuhaku", |context, request| {
+            handle_yuhaku_protocol(context.app_handle().clone(), request)
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             build_archive_index,
             probe_archive_page,
-            allocate_import_path,
+            import_archive_from_uri,
             clear_archive_cache
         ])
         .run(tauri::generate_context!())

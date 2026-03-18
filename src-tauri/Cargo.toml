@@ -1,16 +1,11 @@
 [package]
-authors = ["you"]
+authors = ["GuLuGuLu3399"]
 description = "A Tauri App"
 edition = "2021"
 name = "yuhaku"
 version = "0.1.0"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 crate-type = ["staticlib", "cdylib", "rlib"]
 name = "yuhaku_lib"
 
@@ -18,14 +13,19 @@ name = "yuhaku_lib"
 tauri-build = {version = "2", features = [] }
 
 [dependencies]
-image = {version = "0.25", default-features = false, features = ["jpeg"] }
-once_cell = "1"
-pdfium-render = {version = "0.8.37", default-features = false, features = ["thread_safe", "image", "pdfium_7543"] }
-serde = {version = "1", features = ["derive"] }
-serde_json = "1"
-tauri = {version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
-tauri-plugin-opener = "2"
-url = "2.5"
+dashmap = "6" # 高性能无锁并发缓存
+image = {version = "0.25", default-features = false, features = ["jpeg"] } 
+jni-sys = "0.3" 
+log = "0.4" # 正规日志门面（替代 println!）
+lru = "0.12.0" # 轻量级内存缓存
+ndk-context = "0.1" 
+once_cell = "1" 
+pdfium-render = {version = "0.8.37", default-features = false, features = ["thread_safe", "image", "pdfium_7543"] } 
+serde = {version = "1", features = ["derive"] } 
+serde_json = "1" 
+tauri = {version = "2", features = [] } 
+tauri-plugin-dialog = "2" 
+tauri-plugin-fs = "2" 
+tauri-plugin-opener = "2" 
+url = "2.5" 
 zip = {version = "2", default-features = false, features = ["deflate"] }

@@ -1,3 +1,4 @@
+//定义了一个枚举 ImageFormat 来表示不同的图片格式，并提供了一个方法 from_path 来根据文件路径推断图片格式。还定义了一个函数 is_supported_image_file 来检查给定路径的图片是否是支持的格式。
 use crate::comic::image::{jpeg, png, webp};
 use std::path::Path;
 

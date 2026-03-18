@@ -1,3 +1,4 @@
+pub mod android_import;
 pub mod archive;
 pub mod commands;
 pub mod image;

@@ -1,6 +1,15 @@
 use std::cmp::Ordering;
+use std::path::Path;
 
 // 这个模块包含了归档扫描、路径规范化和自然排序的实用函数
+
+/// 判断给定路径是否指向 PDF 文件
+pub fn is_pdf_source(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false)
+}
 pub fn natural_path_cmp(a: &str, b: &str) -> Ordering {
     let mut ai = a.chars().peekable();
     let mut bi = b.chars().peekable();

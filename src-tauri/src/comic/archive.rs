@@ -1,9 +1,12 @@
 // 这个模块实现了与漫画归档相关的功能，包括扫描归档索引和规范化归档路径等
 use crate::comic::image::format::is_supported_image_file;
-use crate::comic::types::{CachedArchiveIndex, PageMeta};
+use crate::comic::types::{ArchiveSourceIdentity, CachedArchiveIndex, PageMeta};
 use crate::comic::utils::natural_path_cmp;
+use std::fs;
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 use url::Url;
 use zip::ZipArchive;
 
@@ -62,10 +65,10 @@ pub fn normalize_archive_path(raw: &str) -> Result<PathBuf, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .ok_or_else(|| "归档文件缺少扩展名".to_string())?;
+        .map(|e| e.to_ascii_lowercase());
 
-    if ext != "zip" && ext != "cbz" && ext != "pdf" {
+    let ext_ok = matches!(ext.as_deref(), Some("zip" | "cbz" | "pdf"));
+    if !ext_ok && !looks_like_supported_archive(&path) {
         return Err("仅支持 .zip / .cbz / .pdf 文件".to_string());
     }
 
@@ -73,4 +76,63 @@ pub fn normalize_archive_path(raw: &str) -> Result<PathBuf, String> {
         Ok(canonical) => Ok(canonical),
         Err(_) => Ok(path),
     }
+}
+
+pub fn resolve_archive_source_identity(raw: &str) -> Result<ArchiveSourceIdentity, String> {
+    let normalized_path = normalize_archive_path(raw)?;
+    resolve_archive_source_identity_from_path(&normalized_path)
+}
+
+pub fn resolve_archive_source_identity_from_path(
+    path: &Path,
+) -> Result<ArchiveSourceIdentity, String> {
+    let canonical_path = match path.canonicalize() {
+        Ok(canonical) => canonical,
+        Err(_) => path.to_path_buf(),
+    };
+
+    let metadata = fs::metadata(&canonical_path).map_err(|e| format!("无法读取文件信息: {}", e))?;
+    let modified_unix_nanos = metadata
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+        .map(|dur| dur.as_nanos())
+        .unwrap_or(0);
+
+    Ok(ArchiveSourceIdentity {
+        canonical_path,
+        modified_unix_nanos,
+        len: metadata.len(),
+    })
+}
+
+fn looks_like_supported_archive(path: &Path) -> bool {
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+
+    let mut header = [0u8; 8];
+    let read_bytes = match file.read(&mut header) {
+        Ok(n) => n,
+        Err(_) => return false,
+    };
+
+    if read_bytes >= 5
+        && header[0] == 0x25
+        && header[1] == 0x50
+        && header[2] == 0x44
+        && header[3] == 0x46
+        && header[4] == 0x2D
+    {
+        return true;
+    }
+
+    if read_bytes >= 4 && header[0] == 0x50 && header[1] == 0x4B {
+        let a = header[2];
+        let b = header[3];
+        return (a == 0x03 && b == 0x04) || (a == 0x05 && b == 0x06) || (a == 0x07 && b == 0x08);
+    }
+
+    false
 }
