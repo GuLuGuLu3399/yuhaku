@@ -4,7 +4,9 @@ use image::codecs::jpeg::JpegEncoder;
 use image::ColorType;
 use once_cell::sync::OnceCell;
 use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "android"))]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,6 +20,7 @@ const PDF_JPEG_QUALITY: u8 = 82;
 #[cfg(not(target_os = "android"))]
 const PDF_JPEG_QUALITY: u8 = 90;
 
+#[cfg(not(target_os = "android"))]
 fn platform_pdfium_subdir() -> &'static str {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "win-x64"

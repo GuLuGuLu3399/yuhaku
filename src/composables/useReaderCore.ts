@@ -1,5 +1,5 @@
-﻿import { computed, nextTick, ref } from "vue";
-import { createGlobalState, useMediaQuery } from "@vueuse/core";
+﻿import { computed, nextTick, ref, watch } from "vue";
+import { createGlobalState, useMediaQuery, watchDebounced } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
@@ -57,6 +57,79 @@ export const useReaderCore = createGlobalState(() => {
   const isPanning = ref(false);
   const didPan = ref(false);
   const gestureHintVisible = ref(false);
+
+  // ─── HUD 呼吸系统 ────────────────────────────────────────
+  const isHudVisible = ref(true);
+  let hudTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  const resetHudTimer = () => {
+    if (hudTimeout) clearTimeout(hudTimeout);
+    hudTimeout = setTimeout(() => {
+      isHudVisible.value = false;
+    }, 3000);
+  };
+
+  const showHud = () => {
+    isHudVisible.value = true;
+    resetHudTimer();
+  };
+
+  const hideHud = () => {
+    if (hudTimeout) clearTimeout(hudTimeout);
+    isHudVisible.value = false;
+  };
+
+  const toggleHud = () => {
+    if (isHudVisible.value) {
+      hideHud();
+    } else {
+      showHud();
+    }
+  };
+
+  // 翻页时重置 HUD 定时器（可选：保持 HUD 活跃）
+  watch(currentIndex, () => {
+    if (isHudVisible.value) resetHudTimer();
+  });
+
+  // 🌟 阅读进度持久化：强制保存函数
+  const forceSaveProgress = async () => {
+    if (!archivePath.value || pageCount.value === 0) return;
+
+    try {
+      await invoke("save_reading_progress", {
+        path: archivePath.value,
+        page: currentIndex.value,
+        total: pageCount.value,
+      });
+      console.debug(`[Save] 强制存档: 第 ${currentIndex.value + 1} 页`);
+    } catch (e) {
+      console.error("强制存档失败", e);
+    }
+  };
+
+  // 🌟 阅读进度持久化：防抖自动存档
+  // 用户停下来看 500ms 后自动存档，最多等待 2 秒
+  watchDebounced(
+    currentIndex,
+    () => {
+      forceSaveProgress();
+    },
+    { debounce: 500, maxWait: 2000 },
+  );
+
+  // 🌟 终极防线：切后台/退出的绝对防线
+  const handleVisibilityChange = () => {
+    // 当用户把 App 切到后台（此时系统随时可能杀掉 App）
+    if (document.visibilityState === "hidden") {
+      forceSaveProgress();
+    }
+  };
+
+  // 挂载 visibility 监听器（createGlobalState 保证只挂载一次）
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+  }
 
   // ─── AbortController 预取管线 ─────────────────────────────
   // 跟踪所有进行中的预取请求，翻页时一键全砍，释放连接池并发槽位。
@@ -244,7 +317,34 @@ export const useReaderCore = createGlobalState(() => {
       );
       pages.value = indexData.pages;
       lastReadMs.value = Math.round(performance.now() - start);
-      if (indexData.pageCount > 0) loadPage(0);
+
+      if (indexData.pageCount > 0) {
+        // 🌟 自动空降：检查是否有历史记录
+        try {
+          const historyPage = await invoke<number | null>(
+            "get_reading_progress",
+            {
+              path: archivePath.value,
+            },
+          );
+          if (
+            historyPage !== null &&
+            historyPage > 0 &&
+            historyPage < indexData.pageCount
+          ) {
+            // 存在历史记录，直接空降！
+            console.debug(
+              `[History] 命中历史记录，空降到第 ${historyPage + 1} 页`,
+            );
+            loadPage(historyPage);
+            return;
+          }
+        } catch (e) {
+          console.debug("[History] 查询历史记录失败，从头开始", e);
+        }
+        // 新书，从头开始
+        loadPage(0);
+      }
     } catch (err) {
       errorText.value = String(err);
     }
@@ -455,6 +555,11 @@ export const useReaderCore = createGlobalState(() => {
     handleScroll,
     onImageLoaded,
     onImageError,
+    // HUD 呼吸系统
+    isHudVisible,
+    showHud,
+    hideHud,
+    toggleHud,
     handleMainClick,
   };
 });

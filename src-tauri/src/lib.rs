@@ -5,6 +5,9 @@ use crate::comic::commands::{
     build_archive_index, clear_archive_cache, import_archive_from_uri, probe_archive_page,
     read_archive_page_binary_for_identity,
 };
+use crate::comic::history::{
+    get_reading_progress, init_history_state, save_reading_progress, HistoryState,
+};
 use crate::comic::pdf::PdfDocumentCacheState;
 use crate::comic::types::{ArchiveIndexCacheState, PdfCacheState, ZipHandleCacheState};
 use crate::comic::utils::is_pdf_source;
@@ -213,6 +216,31 @@ fn handle_yuhaku_protocol(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            // 初始化历史状态（启动时从磁盘加载）
+            let history_state = init_history_state(&app.handle());
+            app.manage(history_state.clone());
+
+            // 🌟 启动后台守护线程：每 10 秒检查一次脏数据并静默刷盘
+            let bg_state = history_state.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                if let Err(e) = bg_state.flush_to_disk() {
+                    log::error!("[History] 后台刷盘失败: {}", e);
+                }
+            });
+
+            Ok(())
+        })
+        // 🌟 终极防线：应用关闭前，强制最后一次刷盘！
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let state: tauri::State<Arc<HistoryState>> = window.state();
+                if let Err(e) = state.flush_to_disk() {
+                    log::error!("[History] 关闭前刷盘失败: {}", e);
+                }
+            }
+        })
         .manage(ArchiveIndexCacheState(Mutex::new(LruCache::new(
             NonZeroUsize::new(ARCHIVE_INDEX_CACHE_CAPACITY).expect("缓存容量必须大于 0"),
         ))))
@@ -231,7 +259,9 @@ pub fn run() {
             build_archive_index,
             probe_archive_page,
             import_archive_from_uri,
-            clear_archive_cache
+            clear_archive_cache,
+            save_reading_progress,
+            get_reading_progress
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

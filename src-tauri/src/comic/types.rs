@@ -64,6 +64,7 @@ impl ArchiveSourceIdentity {
         )
     }
 
+    #[allow(dead_code)]
     pub fn matches_path(&self, path: &Path) -> bool {
         self.canonical_path == path
     }

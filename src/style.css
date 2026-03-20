@@ -22,3 +22,18 @@ body {
 button {
     font: inherit;
 }
+
+/* 🌟 翻页动画物理缓动曲线 */
+/* 300ms 是阅读器动画的黄金分割点，快且清晰 */
+/* Ease-Out-Quint 曲线：起始极快，结尾幽雅，营造纸张物理阻尼感 */
+.manga-page-transition {
+    transition-duration: 300ms;
+    transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+    transition-property: transform, opacity;
+}
+
+/* 🌟 彻底禁止浏览器原生的双击放大、下拉刷新和手势前进后退 */
+/* 仅允许原生的上下滚动，封死左右滑动和缩放，将所有触摸数据完整交还给 JS */
+.touch-pan-y-only {
+    touch-action: pan-y;
+}

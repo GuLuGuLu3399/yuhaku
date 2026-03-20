@@ -4,13 +4,13 @@ import { useReaderCore } from "../composables/useReaderCore";
 
 const {
     uiVisible,
+    isHudVisible,
     currentIndex,
     readMode,
     isTouchDevice,
     snapAlign,
     viewLayout,
     singlePageFit,
-    currentPage,
     pageCount,
     progressWidth,
     currentPageName,
@@ -27,7 +27,6 @@ const {
     minimizeWindow,
     toggleMaximizeWindow,
     closeWindow,
-    displayTitle,
 } = useReaderCore();
 
 // ─── 滑动条状态（拖拽位置与实际页码解耦） ───────────────
@@ -58,13 +57,7 @@ function onSliderChange(e: Event) {
     <transition enter-active-class="transition duration-500 ease-out" enter-from-class="opacity-0"
         enter-to-class="opacity-100" leave-active-class="transition duration-700 ease-in" leave-from-class="opacity-100"
         leave-to-class="opacity-0">
-        <div v-show="uiVisible" class="pointer-events-none fixed inset-0 z-50">
-            <!-- ─── 左上：竖排标题 ─── -->
-            <div class="pointer-events-auto absolute left-3 top-3 cursor-default rounded-lg bg-black/30 px-2 py-3 text-xl tracking-[0.3em] text-neutral-300 shadow-lg backdrop-blur-md ring-1 ring-white/5 transition-all duration-500 md:left-10 md:top-10 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none md:ring-0 md:blur-xs md:opacity-40 md:hover:blur-none md:hover:opacity-100"
-                style="writing-mode: vertical-rl; text-orientation: upright">
-                {{ displayTitle }}
-            </div>
-
+        <div v-show="uiVisible && isHudVisible" class="pointer-events-none fixed inset-0 z-50">
             <!-- ─── 桌面端：右侧控制面板 ─── -->
             <div v-if="!isTouchDevice"
                 class="pointer-events-auto absolute right-10 top-10 flex flex-col items-end gap-5 text-sm tracking-widest text-neutral-300 transition-all duration-500 blur-xs opacity-30 hover:blur-none hover:opacity-100"
@@ -136,50 +129,54 @@ function onSliderChange(e: Event) {
                     </div>
                 </transition>
 
-                <div
+                <!-- ⚠️ 防事件穿透：@click.stop 阻止点击事件冒泡到画布 -->
+                <div @click.stop
                     class="mx-3 mb-3 flex w-full max-w-md flex-col rounded-3xl bg-black/40 px-5 py-3.5 shadow-2xl backdrop-blur-xl ring-1 ring-white/10">
 
-                    <!-- 上排：模式切换 + 页码 + 打开归档 -->
-                    <div class="flex w-full items-center justify-between">
-                        <!-- 左：阅读模式切换 -->
-                        <button type="button"
-                            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all active:scale-90 active:bg-white/20"
-                            @click="toggleReadMode">
-                            <svg v-if="readMode === 'single'" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
-                                fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
-                                stroke-linejoin="round" class="h-5 w-5 text-neutral-300">
-                                <path d="M4 6h16M4 12h16M4 18h10" />
-                            </svg>
-                            <svg v-else xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                                stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
-                                class="h-5 w-5 text-neutral-300">
-                                <rect x="3" y="3" width="18" height="18" rx="2" />
-                                <path d="M3 9h18" />
-                            </svg>
-                        </button>
+                    <!-- 上排：绝对对称布局（左右等宽，中间绝对居中） -->
+                    <div class="relative flex w-full items-center justify-between">
+                        <div class="flex flex-1 items-center justify-start">
+                            <button type="button"
+                                class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-all active:scale-90 active:bg-white/20 hover:bg-white/10"
+                                @click="toggleReadMode">
+                                <svg v-if="readMode === 'single'" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+                                    fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                                    stroke-linejoin="round" class="h-6 w-6 text-neutral-300">
+                                    <path d="M4 6h16M4 12h16M4 18h10" />
+                                </svg>
+                                <svg v-else xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                                    stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                                    stroke-linejoin="round" class="h-6 w-6 text-neutral-300">
+                                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                                    <path d="M3 9h18" />
+                                </svg>
+                            </button>
+                        </div>
 
-                        <!-- 中：页码（拖拽时显示 slideIndex，否则显示实际页码） -->
-                        <div class="flex flex-col items-center">
-                            <span class="text-[10px] font-medium tracking-[0.25em] text-neutral-500">PAGE</span>
-                            <span class="text-lg font-bold tabular-nums tracking-tight text-white">
-                                {{ isDragging ? slideIndex + 1 : currentPage }}
-                                <span class="text-sm font-normal text-neutral-500">/ {{ pageCount }}</span>
+                        <div
+                            class="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-baseline justify-center gap-1">
+                            <span class="text-base font-bold tabular-nums tracking-tight text-white">
+                                {{ (isDragging ? slideIndex : currentIndex) + 1 }}
+                            </span>
+                            <span class="text-xs font-medium tabular-nums text-neutral-500">
+                                / {{ pageCount }}
                             </span>
                         </div>
 
-                        <!-- 右：打开归档 -->
-                        <button type="button"
-                            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all active:scale-90 active:bg-white/20"
-                            @click="chooseArchive">
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                                stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
-                                class="h-5 w-5 text-neutral-300">
-                                <path
-                                    d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
-                                <line x1="12" y1="10" x2="12" y2="16" />
-                                <line x1="9" y1="13" x2="15" y2="13" />
-                            </svg>
-                        </button>
+                        <div class="flex flex-1 items-center justify-end">
+                            <button type="button"
+                                class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-all active:scale-90 active:bg-white/20 hover:bg-white/10"
+                                @click="chooseArchive">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+                                    stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                                    stroke-linejoin="round" class="h-6 w-6 text-neutral-300">
+                                    <path
+                                        d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
+                                    <line x1="12" y1="10" x2="12" y2="16" />
+                                    <line x1="9" y1="13" x2="15" y2="13" />
+                                </svg>
+                            </button>
+                        </div>
                     </div>
 
                     <!-- 下排：滑动条（仅在有页数时显示） -->

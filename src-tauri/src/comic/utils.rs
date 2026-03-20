@@ -1,14 +1,33 @@
 use std::cmp::Ordering;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 // 这个模块包含了归档扫描、路径规范化和自然排序的实用函数
 
 /// 判断给定路径是否指向 PDF 文件
 pub fn is_pdf_source(path: &Path) -> bool {
-    path.extension()
+    let is_pdf_ext = path
+        .extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.eq_ignore_ascii_case("pdf"))
-        .unwrap_or(false)
+        .unwrap_or(false);
+
+    if is_pdf_ext {
+        return true;
+    }
+
+    // Android content:// 导入后可能没有正确后缀，这里用文件头兜底识别 PDF。
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+
+    let mut header = [0u8; 5];
+    match file.read_exact(&mut header) {
+        Ok(()) => header == [0x25, 0x50, 0x44, 0x46, 0x2D], // %PDF-
+        Err(_) => false,
+    }
 }
 pub fn natural_path_cmp(a: &str, b: &str) -> Ordering {
     let mut ai = a.chars().peekable();
@@ -73,5 +92,38 @@ pub fn natural_path_cmp(a: &str, b: &str) -> Ordering {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_pdf_source;
+    use std::fs;
+
+    #[test]
+    fn detects_pdf_by_extension() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let path = dir.path().join("sample.pdf");
+        fs::write(&path, b"not-a-real-pdf").expect("写入测试文件失败");
+
+        assert!(is_pdf_source(&path));
+    }
+
+    #[test]
+    fn detects_pdf_by_magic_header_without_pdf_extension() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let path = dir.path().join("import_123.bin");
+        fs::write(&path, b"%PDF-1.7\n%").expect("写入测试文件失败");
+
+        assert!(is_pdf_source(&path));
+    }
+
+    #[test]
+    fn returns_false_for_non_pdf_content() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let path = dir.path().join("import_123.bin");
+        fs::write(&path, b"PK\x03\x04").expect("写入测试文件失败");
+
+        assert!(!is_pdf_source(&path));
     }
 }
