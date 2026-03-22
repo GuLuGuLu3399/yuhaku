@@ -140,8 +140,9 @@ export function useReaderInput() {
     }
   }
 
+  // 🌟 useSwipe 阈值与 ReaderCanvas.vue 的手势判定保持一致
   useSwipe(readerRoot, {
-    threshold: 40,
+    threshold: 80, // 从 40 提高到 80，减少误触
     onSwipeEnd(_event, direction) {
       if (readMode.value !== "single") {
         return;

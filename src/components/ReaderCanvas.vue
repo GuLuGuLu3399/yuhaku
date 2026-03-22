@@ -26,125 +26,181 @@ const {
     // HUD 呼吸系统与翻页
     prevPage,
     nextPage,
-    toggleHud,
+    showHud,
     hideHud,
+    isHudVisible,
 } = useReaderCore();
 
 function bindScrollContainer(el: Element | ComponentPublicInstance | null) {
     scrollContainer.value = el as HTMLElement | null;
 }
 
-// 🌟 三合一高级手势引擎：长按唤出菜单 + 纯滑动翻页 + 双指缩放
-// 核心状态
+/**
+ * 手势配置常量 - 集中管理便于调优
+ */
+const GESTURE_CONFIG = {
+    // 滑动翻页参数
+    swipeThreshold: 80,      // 滑动距离阈值 (px)
+    swipeMaxTime: 400,       // 最大滑动时间 (ms)
+    swipeCooldown: 300,      // 翻页冷却时间 (ms)
+    angleThreshold: 50,      // 水平角度阈值 (度)
+
+    // 长按参数
+    longPressDelay: 500,     // 长按触发延迟 (ms)
+    longPressCooldown: 800,  // 长按冷却时间 (ms)
+    longPressMoveTolerance: 10, // 长按移动容差 (px)
+
+    // 缩放参数
+    minScale: 1,             // 最小缩放比例
+    maxScale: 4,             // 最大缩放比例
+    snapBackThreshold: 1.15, // 自动回弹阈值
+    pinchEndDelay: 100,      // 双指抬起后延迟 (ms)
+} as const;
+
+/**
+ * 手势状态 - 集中管理所有触摸相关状态
+ */
 const imageScale = ref(1);
-let baseScale = 1;
 
-// 触控坐标记录
-let touchStartX = 0;
-let touchStartY = 0;
-let initialPinchDistance = 0;
+const gestureState = {
+    // 缩放基础值
+    baseScale: 1,
+    // 触控坐标
+    touchStartX: 0,
+    touchStartY: 0,
+    touchStartTime: 0,
+    initialPinchDistance: 0,
+    // 计时器与锁
+    longPressTimer: null as ReturnType<typeof setTimeout> | null,
+    isLongPressTriggered: false,
+    isPinching: false,
+    // 冷却时间戳
+    lastSwipeTime: 0,
+    lastLongPressTime: 0,
+};
 
-// 计时器与锁
-let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-let isLongPressTriggered = false;
-let isPinching = false;
-
-// 🌟 1. 按下的瞬间 (Touch Start)
+/** 触摸开始处理 */
 const onTouchStart = (e: TouchEvent) => {
+    const { longPressDelay, longPressCooldown } = GESTURE_CONFIG;
+
     if (e.touches.length === 1) {
-        // 💥 单指触摸：准备长按或滑动
-        touchStartX = e.touches[0].screenX;
-        touchStartY = e.touches[0].screenY;
-        isLongPressTriggered = false;
-        isPinching = false;
+        // 单指触摸：准备长按或滑动
+        gestureState.touchStartX = e.touches[0].screenX;
+        gestureState.touchStartY = e.touches[0].screenY;
+        gestureState.touchStartTime = Date.now();
+        gestureState.isLongPressTriggered = false;
+        gestureState.isPinching = false;
 
-        // 开启长按定时器（500毫秒）
-        longPressTimer = setTimeout(() => {
-            isLongPressTriggered = true;
-            toggleHud(); // 500ms 没动，呼出/隐藏菜单
-            // 💡 震动反馈
-            if (navigator.vibrate) navigator.vibrate(50);
-        }, 500);
+        // 开启长按定时器
+        gestureState.longPressTimer = setTimeout(() => {
+            const now = Date.now();
+            // 冷却检查
+            if (now - gestureState.lastLongPressTime < longPressCooldown) {
+                return;
+            }
+
+            // 长按只负责显示 HUD，不会关闭已显示的 HUD
+            if (!isHudVisible.value) {
+                gestureState.isLongPressTriggered = true;
+                showHud();
+                if (navigator.vibrate) navigator.vibrate(50);
+                gestureState.lastLongPressTime = now;
+            }
+        }, longPressDelay);
     } else if (e.touches.length === 2) {
-        // 💥 双指触摸：进入缩放模式！
-        isPinching = true;
-        if (longPressTimer) clearTimeout(longPressTimer); // 打断长按
+        // 双指触摸：进入缩放模式
+        gestureState.isPinching = true;
+        if (gestureState.longPressTimer) {
+            clearTimeout(gestureState.longPressTimer);
+        }
 
-        // 计算两根手指的初始直线距离 (勾股定理)
+        // 计算两根手指的初始距离
         const dx = e.touches[0].screenX - e.touches[1].screenX;
         const dy = e.touches[0].screenY - e.touches[1].screenY;
-        initialPinchDistance = Math.hypot(dx, dy);
+        gestureState.initialPinchDistance = Math.hypot(dx, dy);
     }
 };
 
-// 🌟 2. 移动的瞬间 (Touch Move)
+/** 触摸移动处理 */
 const onTouchMove = (e: TouchEvent) => {
+    const { longPressMoveTolerance, minScale, maxScale } = GESTURE_CONFIG;
+
     if (e.touches.length === 1) {
-        // 单指移动：如果滑动超过 10 像素，立刻取消长按判定
-        const dx = e.touches[0].screenX - touchStartX;
-        const dy = e.touches[0].screenY - touchStartY;
-        if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
-            if (longPressTimer) clearTimeout(longPressTimer);
+        // 单指移动：超过容差则取消长按
+        const dx = e.touches[0].screenX - gestureState.touchStartX;
+        const dy = e.touches[0].screenY - gestureState.touchStartY;
+        if (Math.abs(dx) > longPressMoveTolerance || Math.abs(dy) > longPressMoveTolerance) {
+            if (gestureState.longPressTimer) {
+                clearTimeout(gestureState.longPressTimer);
+            }
         }
-    } else if (e.touches.length === 2 && isPinching && initialPinchDistance > 0) {
-        // 💥 双指移动：计算缩放比例
+    } else if (e.touches.length === 2 && gestureState.isPinching && gestureState.initialPinchDistance > 0) {
+        // 双指移动：计算缩放比例
         const dx = e.touches[0].screenX - e.touches[1].screenX;
         const dy = e.touches[0].screenY - e.touches[1].screenY;
         const currentDistance = Math.hypot(dx, dy);
 
-        // 计算新的缩放值 = 之前的缩放值 * 距离变化率
-        let newScale = baseScale * (currentDistance / initialPinchDistance);
-
-        // 限制缩放范围 (最小 1 倍，最大 4 倍)
-        imageScale.value = Math.max(1, Math.min(newScale, 4));
+        const newScale = gestureState.baseScale * (currentDistance / gestureState.initialPinchDistance);
+        imageScale.value = Math.max(minScale, Math.min(newScale, maxScale));
     }
 };
 
-// 🌟 3. 抬起的瞬间 (Touch End)
+/** 触摸结束处理 */
 const onTouchEnd = (e: TouchEvent) => {
-    if (longPressTimer) clearTimeout(longPressTimer); // 抬手立刻清理定时器
+    const { swipeThreshold, swipeMaxTime, swipeCooldown, angleThreshold, snapBackThreshold, pinchEndDelay } = GESTURE_CONFIG;
+
+    if (gestureState.longPressTimer) {
+        clearTimeout(gestureState.longPressTimer);
+    }
 
     if (e.touches.length === 0 && e.changedTouches.length === 1) {
-        // 💥 单指抬起：判定是否需要滑动翻页
-        if (!isLongPressTriggered && !isPinching && imageScale.value === 1) {
-            const deltaX = e.changedTouches[0].screenX - touchStartX;
-            const deltaY = e.changedTouches[0].screenY - touchStartY;
+        // 单指抬起：判定是否需要滑动翻页
+        if (!gestureState.isLongPressTriggered && !gestureState.isPinching && imageScale.value === 1) {
+            const deltaX = e.changedTouches[0].screenX - gestureState.touchStartX;
+            const deltaY = e.changedTouches[0].screenY - gestureState.touchStartY;
+            const deltaTime = Date.now() - gestureState.touchStartTime;
+            const now = Date.now();
 
-            // 滑动距离超过 50 像素，且横向位移大于纵向位移
-            if (Math.abs(deltaX) > 50 && Math.abs(deltaX) > Math.abs(deltaY)) {
+            // 增强型滑动判定（四重保险防误触）
+            const checks = {
+                cooldown: now - gestureState.lastSwipeTime >= swipeCooldown,
+                distance: Math.abs(deltaX) >= swipeThreshold,
+                speed: deltaTime <= swipeMaxTime,
+                angle: Math.abs(Math.atan2(deltaY, deltaX) * 180 / Math.PI) <= angleThreshold,
+            };
+
+            if (checks.cooldown && checks.distance && checks.speed && checks.angle) {
+                gestureState.lastSwipeTime = now;
                 if (deltaX < 0) {
                     nextPage();
                 } else {
                     prevPage();
                 }
-                hideHud(); // 翻页时沉浸
+                hideHud();
             }
         }
     } else if (e.touches.length < 2) {
-        // 💥 双指抬起（结束缩放）
-        baseScale = imageScale.value;
+        // 双指抬起（结束缩放）
+        gestureState.baseScale = imageScale.value;
 
-        // 如果缩放比例小于 1.15，松手时自动弹回 1 倍大小
-        if (baseScale < 1.15) {
-            baseScale = 1;
+        // 缩放比例过小时自动回弹
+        if (gestureState.baseScale < snapBackThreshold) {
+            gestureState.baseScale = 1;
             imageScale.value = 1;
         }
 
-        // 延迟解除 pinching 状态，防止双指刚松开时误触单指滑动
+        // 延迟解除 pinching 状态，防止误触
         setTimeout(() => {
-            isPinching = false;
-        }, 100);
+            gestureState.isPinching = false;
+        }, pinchEndDelay);
     }
 };
 
-// 🌟 桌面端保留鼠标点击支持
+/** 桌面端鼠标点击支持 */
 const handleTapZone = (e: MouseEvent) => {
-    // 如果没有加载漫画，不处理手势
     if (!pageSrc.value) return;
 
-    const screenWidth = window.innerWidth;
-    const clickX = e.clientX;
-    const ratio = clickX / screenWidth;
+    const ratio = e.clientX / window.innerWidth;
 
     if (ratio < 0.3) {
         prevPage();
@@ -153,17 +209,17 @@ const handleTapZone = (e: MouseEvent) => {
         nextPage();
         hideHud();
     } else {
-        toggleHud();
+        isHudVisible.value ? hideHud() : showHud();
     }
 };
 
-// 🌟 滚动打断：只要用户在长卷里一滑动，HUD 瞬间消失
+/** 滚动时隐藏 HUD */
 const handleScrollWithHide = () => {
     hideHud();
     handleScroll();
 };
 
-// 🌟 计算缩放样式（响应式）
+/** 缩放样式计算 */
 const pinchZoomStyle = computed(() => ({
     transform: `scale(${imageScale.value})`,
 }));
